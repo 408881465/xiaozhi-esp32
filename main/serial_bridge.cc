@@ -603,70 +603,67 @@ static void trigger_garbage_photo_(const char* question) {
     std::thread([q]() {
         ESP_LOGI(TAG, "Serial trigger: camera capture for garbage classification");
 
-        try {
-            auto camera = Board::GetInstance().GetCamera();
-            if (!camera) {
-                ESP_LOGE(TAG, "Camera not available");
-                SerialBridge::Sendf("Application", "error", "Camera not available");
-                return;
-            }
+        auto camera = Board::GetInstance().GetCamera();
+        if (!camera) {
+            ESP_LOGE(TAG, "Camera not available");
+            SerialBridge::Sendf("Application", "error", "Camera not available");
+            return;
+        }
 
-            // 拍照
-            if (!camera->Capture()) {
-                ESP_LOGE(TAG, "Failed to capture photo");
-                SerialBridge::Sendf("Application", "error", "Failed to capture photo");
-                return;
-            }
+        // 拍照
+        if (!camera->Capture()) {
+            ESP_LOGE(TAG, "Failed to capture photo");
+            SerialBridge::Sendf("Application", "error", "Failed to capture photo");
+            return;
+        }
 
-            // 调用图像识别
-            std::string result = camera->Explain(q);
-            ESP_LOGI(TAG, "Image explain result: %s", result.c_str());
+        // 调用图像识别
+        auto explain_result = camera->Explain(q);
+        if (!explain_result) {
+            ESP_LOGE(TAG, "Image explain failed: %s", explain_result.error().c_str());
+            SerialBridge::SendAppMsgWithGarbage("识别失败", explain_result.error().c_str());
+            return;
+        }
+        std::string result = std::move(*explain_result);
+        ESP_LOGI(TAG, "Image explain result: %s", result.c_str());
 
-            // 解析结果，提取识别内容
-            std::string text_result = "未知";
-            cJSON* resp = cJSON_Parse(result.c_str());
-            if (resp) {
-                // 检查是否成功
-                cJSON* success = cJSON_GetObjectItemCaseSensitive(resp, "success");
-                if (cJSON_IsBool(success) && cJSON_IsTrue(success)) {
-                    // 优先尝试 text 字段（实际返回格式）
-                    cJSON* text = cJSON_GetObjectItemCaseSensitive(resp, "text");
-                    if (cJSON_IsString(text)) {
-                        text_result = text->valuestring;
+        // 解析结果，提取识别内容
+        std::string text_result = "未知";
+        cJSON* resp = cJSON_Parse(result.c_str());
+        if (resp) {
+            // 检查是否成功
+            cJSON* success = cJSON_GetObjectItemCaseSensitive(resp, "success");
+            if (cJSON_IsBool(success) && cJSON_IsTrue(success)) {
+                // 优先尝试 text 字段（实际返回格式）
+                cJSON* text = cJSON_GetObjectItemCaseSensitive(resp, "text");
+                if (cJSON_IsString(text)) {
+                    text_result = text->valuestring;
+                } else {
+                    // 尝试其他可能的字段名
+                    cJSON* cat = cJSON_GetObjectItemCaseSensitive(resp, "category");
+                    if (cJSON_IsString(cat)) {
+                        text_result = cat->valuestring;
                     } else {
-                        // 尝试其他可能的字段名
-                        cJSON* cat = cJSON_GetObjectItemCaseSensitive(resp, "category");
-                        if (cJSON_IsString(cat)) {
-                            text_result = cat->valuestring;
-                        } else {
-                            cJSON* res = cJSON_GetObjectItemCaseSensitive(resp, "result");
-                            if (cJSON_IsString(res)) {
-                                text_result = res->valuestring;
-                            }
+                        cJSON* res = cJSON_GetObjectItemCaseSensitive(resp, "result");
+                        if (cJSON_IsString(res)) {
+                            text_result = res->valuestring;
                         }
                     }
-                } else {
-                    // 失败时尝试获取错误信息
-                    cJSON* msg = cJSON_GetObjectItemCaseSensitive(resp, "message");
-                    if (cJSON_IsString(msg)) {
-                        text_result = msg->valuestring;
-                    }
                 }
-                cJSON_Delete(resp);
+            } else {
+                // 失败时尝试获取错误信息
+                cJSON* msg = cJSON_GetObjectItemCaseSensitive(resp, "message");
+                if (cJSON_IsString(msg)) {
+                    text_result = msg->valuestring;
+                }
             }
-
-            ESP_LOGI(TAG, "Sending result to MCU: %s", text_result.c_str());
-
-            // 通过串口回传结果
-            SerialBridge::SendAppMsgWithGarbage("识别完成", text_result.c_str());
-
-        } catch (const std::exception& e) {
-            ESP_LOGE(TAG, "Exception in garbage photo: %s", e.what());
-            SerialBridge::Sendf("Application", "error", "%s", e.what());
-        } catch (...) {
-            ESP_LOGE(TAG, "Unknown exception in garbage photo");
-            SerialBridge::Sendf("Application", "error", "Unknown error");
+            cJSON_Delete(resp);
         }
+
+        ESP_LOGI(TAG, "Sending result to MCU: %s", text_result.c_str());
+
+        // 通过串口回传结果
+        SerialBridge::SendAppMsgWithGarbage("识别完成", text_result.c_str());
     }).detach();
 }
 
