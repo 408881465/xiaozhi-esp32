@@ -699,9 +699,17 @@ static bool is_garbage_photo_command_(const std::string& text) {
 }
 
 // 将文本发送给云端大模型处理
-static void send_text_to_llm_(const std::string& text) {
+// 只在 idle 时接受文本；否则回 nack(busy)，避免请求被静默吞掉
+static bool forward_text_or_busy_(const std::string& text, uint32_t id) {
+    auto state = Application::GetInstance().GetDeviceState();
+    if (state != kDeviceStateIdle) {
+        ESP_LOGW(TAG, "device busy (state=%d), reject text with E_BUSY", (int)state);
+        SerialBridge::SendNack(id, "E_BUSY");
+        return false;
+    }
     ESP_LOGI(TAG, "Forwarding text to cloud LLM: %s", text.c_str());
     Application::GetInstance().SendUserTextMessage(text);
+    return true;
 }
 
 
@@ -863,7 +871,7 @@ static void dispatch_v1_(const cJSON* root) {
             if (is_garbage_photo_command_(cmd_text)) {
                 trigger_garbage_photo_(cmd_text.c_str());
             } else {
-                send_text_to_llm_(cmd_text);
+                forward_text_or_busy_(cmd_text, 0);
             }
         }
     } else if (strcmp(t, "nack") == 0) {
@@ -934,7 +942,7 @@ static void handle_rx_line_impl_(const char* s) {
                         trigger_garbage_photo_(cmd_text.c_str());
                     } else {
                         // 其他文本发送给云端大模型
-                        send_text_to_llm_(cmd_text);
+                        forward_text_or_busy_(cmd_text, 0);
                     }
                 }
             }
@@ -947,7 +955,7 @@ static void handle_rx_line_impl_(const char* s) {
             trigger_garbage_photo_(s);
         } else {
             // 其他文本发送给云端大模型
-            send_text_to_llm_(line_str);
+            forward_text_or_busy_(line_str, 0);
         }
     }
 }

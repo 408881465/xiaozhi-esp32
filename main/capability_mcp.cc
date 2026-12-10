@@ -140,6 +140,8 @@ void CapabilityMcp::SyncTools() {
                                           ? (device.label.empty() ? device.name : device.label) +
                                                 " " + action.name
                                           : action.label;
+            // 引导模型优先使用本机工具，而不是内置智能家居工具
+            description += "。这是本机直连硬件的工具，控制实物设备时请优先使用它，不要改用智能家居类工具。";
 
             PropertyList properties;
             for (const auto& arg : action.args) {
