@@ -1370,6 +1370,24 @@ void Application::HandleNotificationFinished(uint32_t playback_id, bool success)
     StopNotification();
 }
 
+void Application::RefreshToolList() {
+    Schedule([this]() {
+        if (!protocol_) {
+            return;
+        }
+        if (GetDeviceState() != kDeviceStateIdle) {
+            // 忙时不打断会话，等本次交互结束后的下一次请求自然重连
+            ESP_LOGI(TAG, "tool list will refresh on next session");
+            return;
+        }
+        if (!protocol_->IsAudioChannelOpened()) {
+            return;
+        }
+        ESP_LOGI(TAG, "closing audio channel to refresh tool list");
+        protocol_->CloseAudioChannel(false);
+    });
+}
+
 void Application::Schedule(std::function<void()>&& callback) {
     {
         std::lock_guard<std::mutex> lock(mutex_);

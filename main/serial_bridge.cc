@@ -835,6 +835,8 @@ static void handle_manifest_(const cJSON* root) {
 
     if (count > 0) {
         CapabilityMcp::SyncTools();
+        // 服务端在会话建立时缓存工具表，必须重开会话才能让新工具可见
+        Application::GetInstance().RefreshToolList();
     }
     const char* status = errors.empty() ? "ok" : (count > 0 ? "partial" : "reject");
     std::string errors_json = manifest_errors_json_(errors);

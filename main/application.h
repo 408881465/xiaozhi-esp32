@@ -82,6 +82,9 @@ public:
      * Schedule a callback to be executed in the main task
      */
     void Schedule(std::function<void()>&& callback);
+
+    // 能力表变化后调用：空闲时关闭音频通道，下次请求重开会重新拉取工具表
+    void RefreshToolList();
     void NotifyProtocolPending() { xEventGroupSetBits(event_group_, MAIN_EVENT_PROTOCOL_PENDING); }
 
     /**
