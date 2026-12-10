@@ -5,11 +5,14 @@
 #include <cstdio>
 #include <string>
 #include <thread>
+#include <vector>
 #include <esp_timer.h>
 #include <esp_log.h>
 #include <driver/gpio.h>
 #include <cJSON.h>
 #include "sensor_registry.h"
+#include "capability_table.h"
+#include "capability_mcp.h"
 #include "board.h"
 #include "application.h"
 
@@ -68,6 +71,26 @@ void SerialBridge::Initialize(uart_port_t uart_num, int tx_pin, int rx_pin, int 
 
     if (!mutex_) mutex_ = xSemaphoreCreateMutex();
     enabled_ = true;
+
+    // v1：桥启动后主动索要能力清单（解决"ESP 比 MCU 先启动"的时序竞争）
+    // 重试 3 次；若期间已收到 manifest 则提前结束
+    xTaskCreate(
+        [](void*) {
+            for (int i = 0; i < 3; i++) {
+                vTaskDelay(pdMS_TO_TICKS(i == 0 ? 1500 : 1000));
+                if (!CapabilityTable::GetInstance().Empty()) {
+                    ESP_LOGI(TAG, "manifest already present, stop requesting");
+                    return;
+                }
+                SerialBridge::SendManifestReq(true);
+            }
+            if (CapabilityTable::GetInstance().Empty()) {
+                ESP_LOGW(TAG, "no manifest received, keep builtin tools only");
+            }
+            vTaskDelete(nullptr);
+        },
+        "manifest_req", 3072, nullptr, 3, nullptr);
+
 }
 
 int SerialBridge::escape_json_(const char* in, char* out, size_t out_sz) {
@@ -681,6 +704,184 @@ static void send_text_to_llm_(const std::string& text) {
     Application::GetInstance().SendUserTextMessage(text);
 }
 
+
+// ==================== v1 统一信封 ====================
+
+int SerialBridge::send_root_(cJSON* root) {
+    if (!enabled_ || !root) {
+        if (root) cJSON_Delete(root);
+        return -1;
+    }
+    char* text = cJSON_PrintUnformatted(root);
+    int written = -1;
+    if (text) {
+        size_t len = strlen(text);
+        if (len < 2048) {
+            if (mutex_) xSemaphoreTake(mutex_, portMAX_DELAY);
+            int n1 = uart_write_bytes(uart_num_, text, len);
+            int n2 = uart_write_bytes(uart_num_, "\n", 1);
+            if (mutex_) xSemaphoreGive(mutex_);
+            written = (n1 == (int)len && n2 == 1) ? (int)(len + 1) : -1;
+        } else {
+            ESP_LOGW(TAG, "v1 line too long: %u bytes, dropped", (unsigned)len);
+        }
+        free(text);
+    }
+    cJSON_Delete(root);
+    return written;
+}
+
+void SerialBridge::SendManifestReq(bool full) {
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "v", 1);
+    cJSON_AddNumberToObject(root, "ts", (double)(esp_timer_get_time() / 1000ULL));
+    cJSON_AddNumberToObject(root, "id", (double)s_event_id++);
+    cJSON_AddStringToObject(root, "src", "esp32");
+    cJSON_AddStringToObject(root, "type", "manifest_req");
+    cJSON_AddBoolToObject(root, "full", full);
+    send_root_(root);
+    ESP_LOGI(TAG, "sent manifest_req full=%d", (int)full);
+}
+
+void SerialBridge::SendManifestAck(uint32_t id, const char* status, int count,
+                                   const char* errors_json) {
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "v", 1);
+    cJSON_AddNumberToObject(root, "ts", (double)(esp_timer_get_time() / 1000ULL));
+    cJSON_AddNumberToObject(root, "id", (double)id);
+    cJSON_AddStringToObject(root, "src", "esp32");
+    cJSON_AddStringToObject(root, "type", "manifest_ack");
+    cJSON_AddStringToObject(root, "status", status ? status : "ok");
+    cJSON_AddNumberToObject(root, "count", count);
+    cJSON* errors = errors_json ? cJSON_Parse(errors_json) : nullptr;
+    if (cJSON_IsArray(errors)) {
+        cJSON_AddItemToObject(root, "errors", errors);
+    } else if (errors) {
+        cJSON_Delete(errors);
+    }
+    send_root_(root);
+}
+
+void SerialBridge::SendNack(uint32_t id, const char* code) {
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "v", 1);
+    cJSON_AddNumberToObject(root, "ts", (double)(esp_timer_get_time() / 1000ULL));
+    cJSON_AddNumberToObject(root, "id", (double)id);
+    cJSON_AddStringToObject(root, "src", "esp32");
+    cJSON_AddStringToObject(root, "type", "nack");
+    cJSON_AddStringToObject(root, "code", code ? code : "E_UNSUPPORTED");
+    send_root_(root);
+}
+
+int SerialBridge::SendCmd(const char* device, const char* action, const cJSON* args) {
+    unsigned int id = s_event_id++;
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "v", 1);
+    cJSON_AddNumberToObject(root, "ts", (double)(esp_timer_get_time() / 1000ULL));
+    cJSON_AddNumberToObject(root, "id", (double)id);
+    cJSON_AddStringToObject(root, "src", "esp32");
+    cJSON_AddStringToObject(root, "type", "cmd");
+    cJSON_AddStringToObject(root, "device", device ? device : "");
+    cJSON_AddStringToObject(root, "action", action ? action : "");
+    if (args) {
+        cJSON* copy = cJSON_Duplicate(args, 1);
+        if (copy) cJSON_AddItemToObject(root, "args", copy);
+    }
+    send_root_(root);
+    return (int)id;
+}
+
+static std::string manifest_errors_json_(const std::vector<ManifestError>& errors) {
+    cJSON* arr = cJSON_CreateArray();
+    for (const auto& e : errors) {
+        cJSON* item = cJSON_CreateObject();
+        if (!e.device.empty()) cJSON_AddStringToObject(item, "device", e.device.c_str());
+        if (!e.item.empty()) cJSON_AddStringToObject(item, "item", e.item.c_str());
+        cJSON_AddStringToObject(item, "code", e.code.c_str());
+        cJSON_AddStringToObject(item, "msg", e.msg.c_str());
+        cJSON_AddItemToArray(arr, item);
+    }
+    char* text = cJSON_PrintUnformatted(arr);
+    std::string out = text ? text : "[]";
+    if (text) free(text);
+    cJSON_Delete(arr);
+    return out;
+}
+
+static void handle_manifest_(const cJSON* root) {
+    const cJSON* id_item = cJSON_GetObjectItemCaseSensitive(root, "id");
+    const cJSON* seq_item = cJSON_GetObjectItemCaseSensitive(root, "seq");
+    uint32_t id = cJSON_IsNumber(id_item) ? (uint32_t)id_item->valuedouble : 0;
+    uint32_t seq = cJSON_IsNumber(seq_item) ? (uint32_t)seq_item->valuedouble : 0;
+
+    auto& table = CapabilityTable::GetInstance();
+    if (seq != 0 && seq <= table.seq()) {
+        // 幂等：重复/回退的清单直接应答，避免重传风暴
+        SerialBridge::SendManifestAck(id, "ok", (int)table.DeviceCount(), "[]");
+        return;
+    }
+
+    std::vector<ManifestError> errors;
+    int count = table.ApplyManifest(root, errors);
+    if (seq != 0) table.SetSeq(seq);
+
+    if (count > 0) {
+        CapabilityMcp::SyncTools();
+    }
+    const char* status = errors.empty() ? "ok" : (count > 0 ? "partial" : "reject");
+    std::string errors_json = manifest_errors_json_(errors);
+    SerialBridge::SendManifestAck(id, status, count, errors_json.c_str());
+    ESP_LOGW(TAG, "manifest handled: status=%s count=%d errors=%d", status, count,
+             (int)errors.size());
+}
+
+// v1 信封分发：v/type 决定路由，未知 type 回 nack 但不断连
+static void dispatch_v1_(const cJSON* root) {
+    const cJSON* type = cJSON_GetObjectItemCaseSensitive(root, "type");
+    const cJSON* id_item = cJSON_GetObjectItemCaseSensitive(root, "id");
+    uint32_t id = cJSON_IsNumber(id_item) ? (uint32_t)id_item->valuedouble : 0;
+    if (!cJSON_IsString(type)) {
+        SerialBridge::SendNack(id, "E_JSON");
+        return;
+    }
+    const char* t = type->valuestring;
+
+    if (strcmp(t, "manifest") == 0) {
+        handle_manifest_(root);
+    } else if (strcmp(t, "telemetry") == 0) {
+        const cJSON* data = cJSON_GetObjectItemCaseSensitive(root, "data");
+        if (cJSON_IsObject(data)) {
+            SensorRegistry::UpdateFromJson(data);
+        }
+    } else if (strcmp(t, "event") == 0) {
+        const cJSON* name = cJSON_GetObjectItemCaseSensitive(root, "name");
+        const cJSON* text = cJSON_GetObjectItemCaseSensitive(root, "text");
+        if (cJSON_IsString(name) && strcmp(name->valuestring, "user_text") == 0 &&
+            cJSON_IsString(text)) {
+            std::string cmd_text = text->valuestring;
+            ESP_LOGI(TAG, "user_text from MCU: %s", cmd_text.c_str());
+            if (is_garbage_photo_command_(cmd_text)) {
+                trigger_garbage_photo_(cmd_text.c_str());
+            } else {
+                send_text_to_llm_(cmd_text);
+            }
+        }
+    } else if (strcmp(t, "nack") == 0) {
+        const cJSON* code = cJSON_GetObjectItemCaseSensitive(root, "code");
+        ESP_LOGW(TAG, "peer nack: %s", cJSON_IsString(code) ? code->valuestring : "?");
+    } else if (strcmp(t, "manifest_ack") == 0) {
+        const cJSON* status = cJSON_GetObjectItemCaseSensitive(root, "status");
+        const cJSON* count = cJSON_GetObjectItemCaseSensitive(root, "count");
+        ESP_LOGI(TAG, "manifest_ack: status=%s count=%d",
+                 cJSON_IsString(status) ? status->valuestring : "?",
+                 cJSON_IsNumber(count) ? (int)count->valuedouble : -1);
+    } else if (strcmp(t, "resp") == 0 || strcmp(t, "ack") == 0) {
+        ESP_LOGD(TAG, "unhandled v1 type: %s", t);
+    } else {
+        SerialBridge::SendNack(id, "E_UNSUPPORTED");
+    }
+}
+
 static void handle_rx_line_impl_(const char* s) {
     if (!s || !*s) return;
 
@@ -689,6 +890,13 @@ static void handle_rx_line_impl_(const char* s) {
     // 尝试解析为 JSON
     cJSON* j = cJSON_Parse(s);
     if (j) {
+        // 有 v 字段 → v1 信封；无 v → v0 旧格式（向后兼容）
+        const cJSON* version = cJSON_GetObjectItemCaseSensitive(j, "v");
+        if (cJSON_IsNumber(version)) {
+            dispatch_v1_(j);
+            cJSON_Delete(j);
+            return;
+        }
         // JSON 格式消息
         const cJSON* tag = cJSON_GetObjectItemCaseSensitive(j, "tag");
         const cJSON* type = cJSON_GetObjectItemCaseSensitive(j, "type");
@@ -812,7 +1020,7 @@ void SerialBridge::rx_task_(void*) {
                     line.clear();
                 }
             } else {
-                if (line.size() < 1024) line.push_back(c);
+                if (line.size() < 2048) line.push_back(c);
                 else {
                     ESP_LOGW(TAG, "RX line too long (>1024), resetting buffer");
                     line.clear();

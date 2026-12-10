@@ -11,6 +11,7 @@
 #include "application.h"
 #include "system_info.h"
 #include "serial_bridge.h"
+#include "capability_mcp.h"
 
 #define TAG "main"
 
@@ -45,6 +46,9 @@ extern "C" void app_main(void)
 #endif
                              SERIAL_BRIDGE_BAUDRATE);
 #endif
+
+    // 能力表尚未收到 manifest 时，先挂内置传感器工具（manifest 到达后会原子替换）
+    CapabilityMcp::RegisterBuiltins();
 
     // Initialize and run the application
     auto& app = Application::GetInstance();

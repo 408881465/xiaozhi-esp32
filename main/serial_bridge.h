@@ -7,6 +7,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <driver/uart.h>
+#include <cJSON.h>
 
 // A very small UART-based event bridge to a downstream MCU.
 // Usage:
@@ -40,6 +41,15 @@ public:
     static void SendLedBlink(int r, int g, int b, int interval_ms, int parent_id = -1);
     static void SendLedScroll(int r, int g, int b, int length, int interval_ms, int parent_id = -1);
 
+    // ---- v1 统一信封 ----
+    // 动作下发：{"v":1,"type":"cmd","device":..,"action":..,"args":{..}}
+    static int SendCmd(const char* device, const char* action, const cJSON* args);
+    static void SendManifestReq(bool full);
+    // errors_json 为 JSON 数组字符串（可为 "[]"），由调用方构造，避免头文件耦合
+    static void SendManifestAck(uint32_t id, const char* status, int count,
+                                const char* errors_json);
+    static void SendNack(uint32_t id, const char* code);
+
 private:
     static bool enabled_;
     static uart_port_t uart_num_;
@@ -50,6 +60,7 @@ private:
 
 
     static int write_line_(const char* tag, const char* type, const char* msg);
+    static int send_root_(cJSON* root);
     static int escape_json_(const char* in, char* out, size_t out_sz);
 };
 
