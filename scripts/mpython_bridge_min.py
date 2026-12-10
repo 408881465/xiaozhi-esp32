@@ -8,28 +8,25 @@ import time
 uart = UART(2, baudrate=115200, rx=Pin.P6, tx=Pin.P16, timeout=10)
 
 MANIFEST = {
-    "v": 1, "type": "manifest", "id": 1, "seq": 4, "full": True,
+    "v": 1, "type": "manifest", "id": 1, "seq": 5, "full": True,
     "devices": [{
-        "name": "led",
-        "label": "RGB灯带",
+        "name": "mpython",
+        "label": "掌控板下位机",
         "actions": [{
             "name": "set_brightness",
-            "label": "设置RGB灯带亮度，范围0到8",
+            "label": "设置掌控板下位机的RGB灯亮度，范围0到8（不是DF-K10本机灯带）",
             "mode": "cmd",
             "args": {"level": {"type": "int", "min": 0, "max": 8}}
         }, {
             "name": "set_color",
-            "label": "设置RGB灯带颜色，参数r/g/b范围0到255",
+            "label": "设置掌控板下位机的RGB灯颜色，r/g/b范围0到255（不是DF-K10本机灯带）",
             "mode": "cmd",
             "args": {
                 "r": {"type": "int", "min": 0, "max": 255},
                 "g": {"type": "int", "min": 0, "max": 255},
                 "b": {"type": "int", "min": 0, "max": 255}
             }
-        }]
-    }, {
-        "name": "mpython",
-        "label": "掌控板",
+        }],
         "sensors": [
             {"name": "light", "label": "光线", "type": "int", "mode": "periodic", "ttl_ms": 3000},
             {"name": "sound", "label": "声音", "type": "int", "mode": "periodic", "ttl_ms": 3000},
@@ -65,7 +62,7 @@ def handle(msg):
     kind = msg.get("type")
     if kind == "manifest_req":
         send(MANIFEST)
-    elif kind == "cmd" and msg.get("device") == "led":
+    elif kind == "cmd" and msg.get("device") in ("mpython", "led"):
         args = msg.get("args") or {}
         if msg.get("action") == "set_brightness":
             level = set_brightness(args.get("level", 0))

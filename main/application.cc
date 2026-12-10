@@ -104,7 +104,18 @@ Application::~Application() {
     vEventGroupDelete(event_group_);
 }
 
-bool Application::SetDeviceState(DeviceState state) { return state_machine_.TransitionTo(state); }
+bool Application::SetDeviceState(DeviceState state) {
+    bool changed = state_machine_.TransitionTo(state);
+    // 延迟的工具表刷新：等回到 idle 再把通道关掉，下一次请求重连即会重新拉工具表
+    if (changed && state == kDeviceStateIdle && pending_tool_refresh_) {
+        pending_tool_refresh_ = false;
+        if (protocol_ && protocol_->IsAudioChannelOpened()) {
+            ESP_LOGI(TAG, "idle reached, closing channel for pending tool refresh");
+            protocol_->CloseAudioChannel(false);
+        }
+    }
+    return changed;
+}
 
 void Application::Initialize() {
     auto& board = Board::GetInstance();
@@ -1376,8 +1387,9 @@ void Application::RefreshToolList() {
             return;
         }
         if (GetDeviceState() != kDeviceStateIdle) {
-            // 忙时不打断会话，等本次交互结束后的下一次请求自然重连
-            ESP_LOGI(TAG, "tool list will refresh on next session");
+            // 忙时不打断会话，标记待刷新，回到 idle 时再关通道
+            pending_tool_refresh_ = true;
+            ESP_LOGI(TAG, "tool list refresh deferred until idle");
             return;
         }
         if (!protocol_->IsAudioChannelOpened()) {
