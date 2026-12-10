@@ -353,6 +353,14 @@ void McpServer::GetToolsList(const McpRequestContext& context, const std::string
         std::lock_guard lock(tools_mutex_);
         tools = tools_;
     }
+    {
+        bool has_mpython = false;
+        for (const auto& t : tools) {
+            if (t->name().find("mpython") != std::string::npos) has_mpython = true;
+        }
+        ESP_LOGW(TAG, "tools/list requested: count=%d has_mpython=%d",
+                 (int)tools.size(), (int)has_mpython);
+    }
     auto it = tools.begin();
     if (!cursor.empty()) {
         it =
