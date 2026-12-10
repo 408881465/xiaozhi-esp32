@@ -3,11 +3,12 @@
 from machine import UART, Pin
 import ujson
 import mpython
+import time
 
 uart = UART(2, baudrate=115200, rx=Pin.P6, tx=Pin.P16, timeout=10)
 
 MANIFEST = {
-    "v": 1, "type": "manifest", "id": 1, "seq": 3, "full": True,
+    "v": 1, "type": "manifest", "id": 1, "seq": 4, "full": True,
     "devices": [{
         "name": "led",
         "label": "RGB灯带",
@@ -26,6 +27,19 @@ MANIFEST = {
                 "b": {"type": "int", "min": 0, "max": 255}
             }
         }]
+    }, {
+        "name": "mpython",
+        "label": "掌控板",
+        "sensors": [
+            {"name": "light", "label": "光线", "type": "int", "mode": "periodic", "ttl_ms": 3000},
+            {"name": "sound", "label": "声音", "type": "int", "mode": "periodic", "ttl_ms": 3000},
+            {"name": "ax", "type": "float", "mode": "periodic", "ttl_ms": 3000},
+            {"name": "ay", "type": "float", "mode": "periodic", "ttl_ms": 3000},
+            {"name": "az", "type": "float", "mode": "periodic", "ttl_ms": 3000},
+            {"name": "mx", "type": "float", "mode": "periodic", "ttl_ms": 5000},
+            {"name": "my", "type": "float", "mode": "periodic", "ttl_ms": 5000},
+            {"name": "mz", "type": "float", "mode": "periodic", "ttl_ms": 5000}
+        ]
     }]
 }
 
@@ -70,12 +84,45 @@ def handle(msg):
                   "r": r, "g": g, "b": b})
 
 
+def read_sensors():
+    data = {}
+    try:
+        data["mpython.light"] = mpython.light.read()
+    except Exception:
+        pass
+    try:
+        data["mpython.sound"] = mpython.sound.read()
+    except Exception:
+        pass
+    try:
+        data["mpython.ax"] = round(mpython.accelerometer.get_x(), 3)
+        data["mpython.ay"] = round(mpython.accelerometer.get_y(), 3)
+        data["mpython.az"] = round(mpython.accelerometer.get_z(), 3)
+    except Exception:
+        pass
+    try:
+        data["mpython.mx"] = round(mpython.magnetic.get_x(), 1)
+        data["mpython.my"] = round(mpython.magnetic.get_y(), 1)
+        data["mpython.mz"] = round(mpython.magnetic.get_z(), 1)
+    except Exception:
+        pass
+    return data
+
+
 def run():
     send(MANIFEST)
+    last = time.ticks_ms()
     while True:
         line = uart.readline()
-        if not line:
-            continue
+        if line:
+            try:
+                handle(ujson.loads(line))
+            except Exception:
+                pass
+        now = time.ticks_ms()
+        if time.ticks_diff(now, last) >= 2000:
+            last = now
+            send({"v": 1, "type": "telemetry", "data": read_sensors()})
         try:
             msg = ujson.loads(line)
         except Exception:

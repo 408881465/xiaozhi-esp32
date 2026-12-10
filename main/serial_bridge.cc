@@ -80,7 +80,7 @@ void SerialBridge::Initialize(uart_port_t uart_num, int tx_pin, int rx_pin, int 
                 vTaskDelay(pdMS_TO_TICKS(i == 0 ? 1500 : 1000));
                 if (!CapabilityTable::GetInstance().Empty()) {
                     ESP_LOGI(TAG, "manifest already present, stop requesting");
-                    return;
+                    vTaskDelete(nullptr);  // FreeRTOS 任务不能直接 return
                 }
                 SerialBridge::SendManifestReq(true);
             }
